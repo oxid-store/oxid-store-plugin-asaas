@@ -1,0 +1,400 @@
+use extism_pdk::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+const SANDBOX: &str = "https://api-sandbox.asaas.com/v3";
+const PRODUCTION: &str = "https://api.asaas.com/v3";
+
+#[derive(Deserialize, Default)]
+struct Config {
+    environment: Option<String>,
+    api_key: Option<String>,
+    webhook_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Order {
+    order_number: String,
+    total_cents: i64,
+    currency: String,
+    customer_email: Option<String>,
+    customer_name: Option<String>,
+    customer_document: Option<String>,
+    payment_method: Option<String>,
+    today: String,
+}
+
+#[derive(Deserialize)]
+struct CreateInput {
+    order: Order,
+    #[serde(default)]
+    config: Config,
+}
+
+#[derive(Serialize)]
+struct Intent {
+    external_id: String,
+    status: String,
+    payload: Value,
+}
+
+// ---------- pure helpers ----------
+
+/// Sandbox unless the owner chose production on purpose: a wrong word never charges real money.
+fn base_url(config: &Config) -> &'static str {
+    match config.environment.as_deref().map(str::trim) {
+        Some("production") => PRODUCTION,
+        _ => SANDBOX,
+    }
+}
+
+fn billing_type(method: &str) -> Option<&'static str> {
+    match method {
+        "pix" => Some("PIX"),
+        "boleto" => Some("BOLETO"),
+        "credit_card" => Some("CREDIT_CARD"),
+        _ => None,
+    }
+}
+
+/// Days from 1970-01-01 to a civil date (proleptic Gregorian).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// `YYYY-MM-DD` plus some days, or `None` when the date does not parse.
+fn add_days(date: &str, days: i64) -> Option<String> {
+    let mut parts = date.split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let (y, m, d) = civil_from_days(days_from_civil(y, m, d) + days);
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+/// Reais as the number Asaas expects, from cents, without going through a float division error.
+fn reais(cents: i64) -> Value {
+    let text = format!("{}.{:02}", cents / 100, cents % 100);
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+
+/// What to tell the owner for each answer of Asaas. The payer's data is never repeated.
+fn explain(status: u16, body: &[u8], environment: &str) -> String {
+    let details: Vec<String> = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("errors").and_then(Value::as_array).map(|list| {
+                list.iter()
+                    .filter_map(|e| e.get("description").and_then(Value::as_str))
+                    .take(3)
+                    .map(|d| d.chars().take(200).collect::<String>())
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    match status {
+        401 => format!(
+            "Asaas refused the API key. Check that it is correct and that it belongs to the {environment} environment."
+        ),
+        403 => "Asaas refused the request. Check the permissions of the API key.".to_string(),
+        400 | 404 | 422 if !details.is_empty() => format!("Asaas rejected the request: {}", details.join(" ")),
+        400 | 422 => "Asaas rejected the request.".to_string(),
+        429 => "Asaas is limiting requests. Try again in a moment.".to_string(),
+        500..=599 => "Asaas is unavailable right now. Try again later.".to_string(),
+        other => format!("Asaas answered with HTTP {other}"),
+    }
+}
+
+/// Same length of work whatever the first difference is, so the token is not guessed byte by byte.
+fn same_token(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        diff |= (*a.get(i).unwrap_or(&0) ^ *b.get(i).unwrap_or(&0)) as usize;
+    }
+    diff == 0
+}
+
+fn webhook_action(event: &str) -> &'static str {
+    match event {
+        "PAYMENT_RECEIVED" | "PAYMENT_CONFIRMED" => "mark_paid",
+        "PAYMENT_OVERDUE" | "PAYMENT_DELETED" => "mark_canceled",
+        _ => "ignore",
+    }
+}
+
+// ---------- calls ----------
+
+fn call(config: &Config, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let key = config.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+    let Some(key) = key else {
+        return Err("The Asaas API key is not set.".to_string());
+    };
+    let environment = if base_url(config) == PRODUCTION { "production" } else { "sandbox" };
+    let req = HttpRequest::new(format!("{}{path}", base_url(config)))
+        .with_method(method)
+        .with_header("access_token", key)
+        .with_header("Content-Type", "application/json")
+        .with_header("User-Agent", "OxidStore-Asaas-Plugin");
+    let res = match http::request::<Vec<u8>>(&req, body.map(|b| b.to_string().into_bytes())) {
+        Ok(res) => res,
+        Err(_) => return Err("Could not reach Asaas. Check the store's network access.".to_string()),
+    };
+    if res.status_code() >= 300 {
+        return Err(explain(res.status_code(), &res.body(), environment));
+    }
+    serde_json::from_slice(&res.body()).map_err(|_| "Asaas sent an answer that could not be read.".to_string())
+}
+
+/// The payer's customer in Asaas: the one with the same CPF or CNPJ, or a new one that Asaas will
+/// not e-mail (the store talks to its customers).
+fn customer_id(config: &Config, order: &Order) -> Result<String, String> {
+    let document = order.customer_document.as_deref().unwrap_or_default();
+    let found = call(config, "GET", &format!("/customers?cpfCnpj={document}&limit=1"), None)?;
+    if let Some(id) = found["data"][0]["id"].as_str() {
+        return Ok(id.to_string());
+    }
+    let created = call(
+        config,
+        "POST",
+        "/customers",
+        Some(json!({
+            "name": order.customer_name,
+            "cpfCnpj": document,
+            "email": order.customer_email,
+            "notificationDisabled": true,
+        })),
+    )?;
+    created["id"].as_str().map(String::from).ok_or_else(|| "Asaas did not return the customer.".to_string())
+}
+
+fn create(input: &CreateInput) -> Result<Intent, String> {
+    let order = &input.order;
+    let config = &input.config;
+    if order.currency != "BRL" {
+        return Err("Asaas charges in BRL only.".to_string());
+    }
+    let method = order.payment_method.as_deref().unwrap_or("pix");
+    let Some(billing) = billing_type(method) else {
+        return Err(format!("Asaas does not offer the payment method '{method}'."));
+    };
+    if order.customer_document.as_deref().is_none_or(str::is_empty)
+        || order.customer_name.as_deref().is_none_or(|n| n.trim().is_empty())
+    {
+        return Err("Asaas needs the payer's name and CPF or CNPJ.".to_string());
+    }
+    // Pix lasts until the end of the next day; boleto and card links give three days.
+    let due = add_days(&order.today, if method == "pix" { 1 } else { 3 })
+        .ok_or_else(|| "The store did not send a valid date.".to_string())?;
+
+    let customer = customer_id(config, order)?;
+    let payment = call(
+        config,
+        "POST",
+        "/payments",
+        Some(json!({
+            "customer": customer,
+            "billingType": billing,
+            "value": reais(order.total_cents),
+            "dueDate": due,
+            "description": format!("Pedido {}", order.order_number),
+            "externalReference": order.order_number,
+        })),
+    )?;
+    let id = payment["id"].as_str().ok_or_else(|| "Asaas did not return the charge.".to_string())?;
+
+    let mut payload = json!({
+        "method": method,
+        "provider": "asaas",
+        "external_id": id,
+        "amount_cents": order.total_cents,
+        "due_date": due,
+        // The Asaas page works for every method, so it is the way out when something below fails.
+        "payment_url": payment["invoiceUrl"],
+    });
+    match method {
+        "pix" => {
+            if let Ok(qr) = call(config, "GET", &format!("/payments/{id}/pixQrCode"), None) {
+                payload["copy_paste"] = qr["payload"].clone();
+                payload["qr_code_text"] = qr["payload"].clone();
+                payload["qr_code_image"] = qr["encodedImage"].clone();
+                payload["expires_at"] = qr["expirationDate"].clone();
+            }
+        }
+        "boleto" => {
+            payload["boleto_url"] = payment["bankSlipUrl"].clone();
+            if let Ok(line) = call(config, "GET", &format!("/payments/{id}/identificationField"), None) {
+                payload["digitable_line"] = line["identificationField"].clone();
+            }
+        }
+        _ => {}
+    }
+    Ok(Intent { external_id: id.to_string(), status: "pending_payment".to_string(), payload })
+}
+
+#[plugin_fn]
+pub fn create_payment(Json(input): Json<CreateInput>) -> FnResult<Json<Intent>> {
+    match create(&input) {
+        Ok(intent) => Ok(Json(intent)),
+        Err(message) => Err(WithReturnCode::new(Error::msg(message), 1)),
+    }
+}
+
+#[derive(Deserialize)]
+struct WebhookInput {
+    #[serde(default)]
+    headers: std::collections::HashMap<String, String>,
+    body: String,
+    #[serde(default)]
+    config: Config,
+}
+
+#[derive(Serialize)]
+struct WebhookOutput {
+    external_id: String,
+    action: &'static str,
+}
+
+#[plugin_fn]
+pub fn handle_webhook(Json(input): Json<WebhookInput>) -> FnResult<Json<WebhookOutput>> {
+    let expected = input.config.webhook_token.as_deref().map(str::trim).unwrap_or_default();
+    let sent = input.headers.get("asaas-access-token").map(|t| t.trim()).unwrap_or_default();
+    if expected.is_empty() || !same_token(expected, sent) {
+        return Err(WithReturnCode::new(Error::msg("The webhook token does not match."), 1));
+    }
+    let body: Value = serde_json::from_str(&input.body)
+        .map_err(|_| WithReturnCode::new(Error::msg("The webhook body is not JSON."), 1))?;
+    let event = body["event"].as_str().unwrap_or_default();
+    let id = body["payment"]["id"].as_str().unwrap_or_default();
+    let action = if id.is_empty() { "ignore" } else { webhook_action(event) };
+    Ok(Json(WebhookOutput { external_id: id.to_string(), action }))
+}
+
+#[derive(Deserialize)]
+struct RefundInput {
+    refund_id: String,
+    payment_external_id: String,
+    order_number: String,
+    amount_cents: i64,
+    #[serde(default)]
+    config: Config,
+}
+
+#[derive(Serialize)]
+struct RefundOutput {
+    status: &'static str,
+    external_id: Option<String>,
+    error: Option<String>,
+}
+
+#[plugin_fn]
+pub fn refund_payment(Json(input): Json<RefundInput>) -> FnResult<Json<RefundOutput>> {
+    let _ = &input.refund_id;
+    let result = call(
+        &input.config,
+        "POST",
+        &format!("/payments/{}/refund", input.payment_external_id),
+        Some(json!({
+            "value": reais(input.amount_cents),
+            "description": format!("Estorno do pedido {}", input.order_number),
+        })),
+    );
+    Ok(Json(match result {
+        Ok(payment) => {
+            let status = payment["status"].as_str().unwrap_or_default();
+            RefundOutput {
+                status: if status.contains("REQUESTED") || status.contains("IN_PROGRESS") { "pending" } else { "completed" },
+                external_id: payment["id"].as_str().map(String::from),
+                error: None,
+            }
+        }
+        Err(message) => RefundOutput { status: "failed", external_id: None, error: Some(message) },
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_environment_is_sandbox_unless_production_is_chosen() {
+        let c = |e: Option<&str>| Config { environment: e.map(String::from), ..Config::default() };
+        assert_eq!(base_url(&c(Some("production"))), PRODUCTION);
+        assert_eq!(base_url(&c(Some("sandbox"))), SANDBOX);
+        assert_eq!(base_url(&c(Some("prod"))), SANDBOX);
+        assert_eq!(base_url(&c(None)), SANDBOX);
+    }
+
+    #[test]
+    fn dates_add_days_across_months_years_and_leap_days() {
+        assert_eq!(add_days("2026-12-08", 1).as_deref(), Some("2026-12-09"));
+        assert_eq!(add_days("2026-12-30", 3).as_deref(), Some("2027-01-02"));
+        assert_eq!(add_days("2028-02-27", 3).as_deref(), Some("2028-03-01"));
+        assert_eq!(add_days("2027-02-27", 3).as_deref(), Some("2027-03-02"));
+        assert!(add_days("nope", 1).is_none());
+        assert!(add_days("2026-13-01", 1).is_none());
+    }
+
+    #[test]
+    fn money_goes_to_asaas_as_reais_with_two_decimals() {
+        assert_eq!(reais(12990).to_string(), "129.9");
+        assert_eq!(reais(5).to_string(), "0.05");
+        assert_eq!(reais(10000).to_string(), "100.0");
+        assert_eq!(reais(8990).as_f64(), Some(89.9));
+    }
+
+    #[test]
+    fn methods_map_to_asaas_billing_types() {
+        assert_eq!(billing_type("pix"), Some("PIX"));
+        assert_eq!(billing_type("boleto"), Some("BOLETO"));
+        assert_eq!(billing_type("credit_card"), Some("CREDIT_CARD"));
+        assert_eq!(billing_type("cash"), None);
+    }
+
+    #[test]
+    fn only_the_right_token_passes() {
+        assert!(same_token("a-long-secret", "a-long-secret"));
+        assert!(!same_token("a-long-secret", "a-long-secreT"));
+        assert!(!same_token("a-long-secret", "a-long-secre"));
+        assert!(!same_token("a-long-secret", ""));
+    }
+
+    #[test]
+    fn events_become_actions() {
+        assert_eq!(webhook_action("PAYMENT_RECEIVED"), "mark_paid");
+        assert_eq!(webhook_action("PAYMENT_CONFIRMED"), "mark_paid");
+        assert_eq!(webhook_action("PAYMENT_OVERDUE"), "mark_canceled");
+        assert_eq!(webhook_action("PAYMENT_REFUNDED"), "ignore");
+        assert_eq!(webhook_action("PAYMENT_CREATED"), "ignore");
+    }
+
+    #[test]
+    fn errors_are_clear_and_keep_the_payer_out() {
+        assert!(explain(401, b"{}", "sandbox").contains("sandbox"));
+        let body = br#"{"errors":[{"code":"invalid_cpfCnpj","description":"O CPF/CNPJ informado e invalido."}]}"#;
+        assert!(explain(400, body, "production").contains("CPF/CNPJ"));
+        assert!(explain(503, b"", "production").contains("unavailable"));
+        assert!(!explain(500, b"12345678909", "production").contains("12345678909"));
+    }
+}

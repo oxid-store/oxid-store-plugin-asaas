@@ -1,0 +1,46 @@
+# Plugin Asaas para o OxidStore
+
+Cobra os pedidos da loja pelo [Asaas](https://www.asaas.com): **Pix** (QR code e copia e cola), **boleto** e **cartão de crédito**. No cartão, o cliente paga na página do Asaas, então o número do cartão nunca passa pela sua loja.
+
+Tipo `payment`. Pede o nome e o CPF ou CNPJ de quem paga no checkout. Reembolso pela tela do pedido (Pix e cartão; boleto o Asaas não devolve pela API).
+
+## Instalação
+
+1. No Asaas, crie uma chave de API (Integrações). Para testar, use a conta de **sandbox** (`sandbox.asaas.com`), que tem conta e chave próprias: chave de sandbox só funciona no ambiente sandbox.
+2. No Admin do OxidStore, em `/admin/plugins`, envie `dist/asaas.oxid` (ou o arquivo da página de [Releases](../../releases)).
+3. Escolha o ambiente (`sandbox` para testar, `production` para valer), cole a chave de API e invente um **token do webhook** com pelo menos 32 caracteres. Ative o plugin.
+4. No Asaas, em Integrações, cadastre um **webhook de cobranças** apontando para `https://SUA-LOJA/api/v1/webhooks/plugins/asaas`, com o mesmo token no campo de token de autenticação, e marque os eventos de cobrança (`PAYMENT_RECEIVED`, `PAYMENT_CONFIRMED`, `PAYMENT_OVERDUE`, `PAYMENT_DELETED`). Pedidos pagos são confirmados por ele.
+
+## Como cada forma de pagar funciona
+
+| Forma | O que o cliente vê |
+| :--- | :--- |
+| Pix | QR code e copia e cola, válidos até o fim do dia seguinte |
+| Boleto | Link do boleto e linha digitável, vencimento em 3 dias |
+| Cartão | Botão que abre a página de pagamento do Asaas |
+
+Toda cobrança também traz `payment_url`, a página do Asaas, que serve para qualquer forma.
+
+## O que o webhook faz
+
+- `PAYMENT_RECEIVED` e `PAYMENT_CONFIRMED`: pedido pago.
+- `PAYMENT_OVERDUE` e `PAYMENT_DELETED`: pedido cancelado e estoque liberado.
+- Outros eventos são ignorados. Um aviso sem o token certo é recusado.
+
+## Segurança
+
+- O ambiente padrão é o sandbox: só cobra de verdade se você escolher `production`.
+- A chave de API e o token do webhook ficam criptografados no OxidStore.
+- Nome e CPF ou CNPJ são dados pessoais: o plugin não os registra em log nem os repete em mensagens de erro.
+
+## Desenvolvimento
+
+```sh
+./build.sh          # gera dist/asaas.oxid usando só o Docker
+```
+
+Os testes (`cargo test`) cobrem as datas, o valor em reais, o mapa de eventos, a comparação do token e as mensagens de erro. A chamada real ao Asaas precisa de uma chave de sandbox.
+
+## Versões
+
+A versão de `manifest.json` e a de `Cargo.toml` andam juntas. Uma tag `vX.Y.Z` publica o `.oxid` numa release; o fluxo confere se a tag é igual à versão do manifesto.

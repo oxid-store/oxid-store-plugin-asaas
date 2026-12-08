@@ -1,0 +1,19 @@
+# Asaas payment plugin
+
+Type `payment`. Charges the store's orders through Asaas.
+
+- `create_payment`: finds or creates the Asaas customer by CPF or CNPJ (Asaas does not e-mail the
+  customer: the store does), creates the charge with the way to pay the customer chose (`pix`,
+  `boleto` or `credit_card`) and returns what the checkout shows. Pix returns the QR code and the
+  copy-and-paste code; boleto returns the slip link and the digitable line; credit card returns the
+  Asaas payment page, so no card number ever passes through the store. Every charge also carries
+  `payment_url`, the Asaas page, which works for all methods.
+- `handle_webhook`: checks the `asaas-access-token` header against the webhook token in the settings
+  (a request without it is refused), then maps `PAYMENT_RECEIVED` and `PAYMENT_CONFIRMED` to paid and
+  `PAYMENT_OVERDUE` and `PAYMENT_DELETED` to canceled. Other events are ignored.
+- `refund_payment`: asks Asaas to refund the charge. Boleto charges cannot be refunded through the
+  API: the refund fails with Asaas's reason and the owner does it in Asaas.
+- The `environment` setting defaults to the sandbox. The plugin never charges real money unless
+  `production` is chosen.
+- Needs `requires_document`: the checkout collects the payer's name and CPF or CNPJ. They are
+  personal data: nothing in this plugin logs them or repeats them in an error.

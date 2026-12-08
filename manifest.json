@@ -1,0 +1,43 @@
+{
+  "slug": "asaas",
+  "name": "Asaas",
+  "version": "0.1.0",
+  "author": "OxidStore",
+  "type": "payment",
+  "category": "payments",
+  "min_oxidstore_version": "0.0.3-alpha",
+  "description": "Charges the store's orders through Asaas: Pix with QR code, boleto and credit card on the Asaas payment page.",
+  "permissions": [
+    "api.asaas.com",
+    "api-sandbox.asaas.com"
+  ],
+  "payment_methods": ["pix", "boleto", "credit_card"],
+  "requires_document": true,
+  "config_schema": [
+    {
+      "key": "environment",
+      "label": "Environment",
+      "type": "select",
+      "required": true,
+      "default": "sandbox",
+      "options": ["sandbox", "production"],
+      "description": "Sandbox is for tests, with its own account and key (sandbox.asaas.com). Switch to production only with a production key."
+    },
+    {
+      "key": "api_key",
+      "label": "Asaas API key",
+      "type": "password",
+      "required": true,
+      "secret": true,
+      "description": "Create it in Asaas, under Integrations. A sandbox key only works in the sandbox environment and a production key only in production."
+    },
+    {
+      "key": "webhook_token",
+      "label": "Webhook token",
+      "type": "password",
+      "required": true,
+      "secret": true,
+      "description": "A secret you invent, with at least 32 characters. Put the same value as the access token of the webhook in Asaas. Requests without it are refused."
+    }
+  ]
+}
