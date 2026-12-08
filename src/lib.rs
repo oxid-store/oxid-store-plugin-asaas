@@ -235,17 +235,22 @@ fn create(input: &CreateInput) -> Result<Intent, String> {
     });
     match method {
         "pix" => {
-            if let Ok(qr) = call(config, "GET", &format!("/payments/{id}/pixQrCode"), None) {
-                payload["copy_paste"] = qr["payload"].clone();
-                payload["qr_code_text"] = qr["payload"].clone();
-                payload["qr_code_image"] = qr["encodedImage"].clone();
-                payload["expires_at"] = qr["expirationDate"].clone();
+            match call(config, "GET", &format!("/payments/{id}/pixQrCode"), None) {
+                Ok(qr) => {
+                    payload["copy_paste"] = qr["payload"].clone();
+                    payload["qr_code_text"] = qr["payload"].clone();
+                    payload["qr_code_image"] = qr["encodedImage"].clone();
+                    payload["expires_at"] = qr["expirationDate"].clone();
+                }
+                // The charge exists; say why the code is missing so the owner can fix the account.
+                Err(message) => payload["notice"] = serde_json::Value::String(message),
             }
         }
         "boleto" => {
             payload["boleto_url"] = payment["bankSlipUrl"].clone();
-            if let Ok(line) = call(config, "GET", &format!("/payments/{id}/identificationField"), None) {
-                payload["digitable_line"] = line["identificationField"].clone();
+            match call(config, "GET", &format!("/payments/{id}/identificationField"), None) {
+                Ok(line) => payload["digitable_line"] = line["identificationField"].clone(),
+                Err(message) => payload["notice"] = serde_json::Value::String(message),
             }
         }
         _ => {}
