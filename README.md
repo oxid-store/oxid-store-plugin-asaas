@@ -2,7 +2,7 @@
 
 Cobra os pedidos da loja pelo [Asaas](https://www.asaas.com): **Pix** (QR code e copia e cola), **boleto** e **cartão de crédito**. No cartão, o cliente paga na página do Asaas, então o número do cartão nunca passa pela sua loja.
 
-Tipo `payment`. Pede o nome e o CPF ou CNPJ de quem paga no checkout. Reembolso pela tela do pedido (Pix e cartão; boleto o Asaas não devolve pela API).
+Tipo `payment`. Pede o nome e o CPF ou CNPJ de quem paga no checkout. Reembolso pela tela do pedido (Pix e cartão). Boleto ainda não: o Asaas o estorna por outra rota, que pede dados da conta do pagador.
 
 ## Instalação
 
