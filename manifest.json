@@ -1,18 +1,19 @@
 {
   "slug": "asaas",
   "name": "Asaas",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "OxidStore",
   "type": "payment",
   "category": "payments",
   "min_oxidstore_version": "0.0.3-alpha",
-  "description": "Charges the store's orders through Asaas: Pix with QR code, boleto and credit card on the Asaas payment page.",
+  "description": "Charges the store's orders through Asaas: Pix with QR code, boleto and credit card on the Asaas payment page or in the store's own form.",
   "permissions": [
     "api.asaas.com",
     "api-sandbox.asaas.com"
   ],
   "payment_methods": ["pix", "boleto", "credit_card"],
   "requires_document": true,
+  "card_form": { "when": { "setting": "card_checkout", "equals": "own_form" } },
   "config_schema": [
     {
       "key": "environment",
@@ -22,6 +23,15 @@
       "default": "sandbox",
       "options": ["sandbox", "production"],
       "description": "Sandbox is for tests, with its own account and key (sandbox.asaas.com). Switch to production only with a production key."
+    },
+    {
+      "key": "card_checkout",
+      "label": "Card payment",
+      "type": "select",
+      "required": true,
+      "default": "hosted",
+      "options": ["hosted", "own_form"],
+      "description": "hosted: the customer pays on the Asaas page and the card never touches your store. own_form: the customer types the card in your checkout; the card goes through your server to Asaas, so use HTTPS and check with Asaas what it asks of you."
     },
     {
       "key": "api_key",

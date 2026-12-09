@@ -6,7 +6,10 @@ Type `payment`. Charges the store's orders through Asaas.
   customer: the store does), creates the charge with the way to pay the customer chose (`pix`,
   `boleto` or `credit_card`) and returns what the checkout shows. Pix returns the QR code and the
   copy-and-paste code; boleto returns the slip link and the digitable line; credit card returns the
-  Asaas payment page, so no card number ever passes through the store. Every charge also carries
+  Asaas payment page, so no card number ever passes through the store. When the `card_checkout`
+  setting is `own_form` the core sends the card typed in the checkout (`order.card`) with
+  `remote_ip` and `payer_address`; the charge carries `creditCard` and `creditCardHolderInfo`. The
+  card is never stored, logged or put in an error message, and the token is not kept yet. Every charge also carries
   `payment_url`, the Asaas page, which works for all methods.
 - `handle_webhook`: checks the `asaas-access-token` header against the webhook token in the settings
   (a request without it is refused), then maps `PAYMENT_RECEIVED` and `PAYMENT_CONFIRMED` to paid and
