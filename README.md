@@ -9,7 +9,7 @@ Tipo `payment`. Pede o nome e o CPF ou CNPJ de quem paga no checkout. Reembolso 
 1. No Asaas, crie uma chave de API (Integrações). Para testar, use a conta de **sandbox** (`sandbox.asaas.com`), que tem conta e chave próprias: chave de sandbox só funciona no ambiente sandbox.
 2. No Admin do OxidStore, em `/admin/plugins`, envie `dist/asaas.oxid` (ou o arquivo da página de [Releases](../../releases)).
 3. Escolha o ambiente (`sandbox` para testar, `production` para valer), cole a chave de API e invente um **token do webhook** com pelo menos 32 caracteres. Ative o plugin.
-4. No Asaas, em Integrações, cadastre um **webhook de cobranças** apontando para `https://SUA-LOJA/api/v1/webhooks/plugins/asaas`, com o mesmo token no campo de token de autenticação, e marque os eventos de cobrança (`PAYMENT_RECEIVED`, `PAYMENT_CONFIRMED`, `PAYMENT_OVERDUE`, `PAYMENT_DELETED`). Pedidos pagos são confirmados por ele.
+4. No Asaas, em Integrações, cadastre um **webhook de cobranças** apontando para `https://SUA-LOJA/api/v1/webhooks/plugins/asaas`, com o mesmo token no campo de token de autenticação, e marque os eventos de cobrança (`PAYMENT_RECEIVED`, `PAYMENT_CONFIRMED`, `PAYMENT_OVERDUE`, `PAYMENT_DELETED`, `PAYMENT_REFUNDED`, `PAYMENT_CHARGEBACK_REQUESTED`). Pedidos pagos são confirmados por ele.
 
 ## Como cada forma de pagar funciona
 
@@ -25,6 +25,8 @@ Toda cobrança também traz `payment_url`, a página do Asaas, que serve para qu
 
 - `PAYMENT_RECEIVED` e `PAYMENT_CONFIRMED`: pedido pago.
 - `PAYMENT_OVERDUE` e `PAYMENT_DELETED`: pedido cancelado e estoque liberado.
+- `PAYMENT_REFUNDED`: o estorno vira um reembolso concluído no pedido (o pedido continua como está, e o reembolso aparece na tela do pedido).
+- `PAYMENT_CHARGEBACK_REQUESTED`: o chargeback vira um reembolso **pendente**. Quando a disputa acabar, feche-o no Admin: concluído se o dinheiro foi perdido, falho se você ganhou.
 - Outros eventos são ignorados. Um aviso sem o token certo é recusado.
 
 ## Segurança

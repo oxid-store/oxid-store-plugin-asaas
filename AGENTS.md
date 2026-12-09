@@ -10,7 +10,9 @@ Type `payment`. Charges the store's orders through Asaas.
   `payment_url`, the Asaas page, which works for all methods.
 - `handle_webhook`: checks the `asaas-access-token` header against the webhook token in the settings
   (a request without it is refused), then maps `PAYMENT_RECEIVED` and `PAYMENT_CONFIRMED` to paid and
-  `PAYMENT_OVERDUE` and `PAYMENT_DELETED` to canceled. Other events are ignored.
+  `PAYMENT_OVERDUE` and `PAYMENT_DELETED` to canceled, `PAYMENT_REFUNDED` to refunded and
+  `PAYMENT_CHARGEBACK_REQUESTED` to chargeback_opened (both need a core that knows those actions).
+  Other events are ignored.
 - `refund_payment`: asks Asaas to refund the charge. Boleto charges cannot be refunded through the
   API: the refund fails with Asaas's reason and the owner does it in Asaas.
 - The `environment` setting defaults to the sandbox. The plugin never charges real money unless

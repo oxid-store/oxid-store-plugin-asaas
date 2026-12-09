@@ -140,6 +140,8 @@ fn webhook_action(event: &str) -> &'static str {
     match event {
         "PAYMENT_RECEIVED" | "PAYMENT_CONFIRMED" => "mark_paid",
         "PAYMENT_OVERDUE" | "PAYMENT_DELETED" => "mark_canceled",
+        "PAYMENT_REFUNDED" => "refunded",
+        "PAYMENT_CHARGEBACK_REQUESTED" => "chargeback_opened",
         _ => "ignore",
     }
 }
@@ -390,7 +392,10 @@ mod tests {
         assert_eq!(webhook_action("PAYMENT_RECEIVED"), "mark_paid");
         assert_eq!(webhook_action("PAYMENT_CONFIRMED"), "mark_paid");
         assert_eq!(webhook_action("PAYMENT_OVERDUE"), "mark_canceled");
-        assert_eq!(webhook_action("PAYMENT_REFUNDED"), "ignore");
+        assert_eq!(webhook_action("PAYMENT_REFUNDED"), "refunded");
+        assert_eq!(webhook_action("PAYMENT_CHARGEBACK_REQUESTED"), "chargeback_opened");
+        // The dispute going on, or won and waiting for the reversal, is for the owner to close.
+        assert_eq!(webhook_action("PAYMENT_CHARGEBACK_DISPUTE"), "ignore");
         assert_eq!(webhook_action("PAYMENT_CREATED"), "ignore");
     }
 
