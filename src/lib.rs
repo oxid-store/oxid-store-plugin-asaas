@@ -12,6 +12,24 @@ struct Config {
     webhook_token: Option<String>,
 }
 
+/// The card typed in the store's checkout. It only exists while the charge is created: it is sent to
+/// Asaas and never kept, logged or put in an error message.
+#[derive(Deserialize)]
+struct Card {
+    holder_name: String,
+    number: String,
+    expiry_month: String,
+    expiry_year: String,
+    cvv: String,
+}
+
+#[derive(Deserialize, Default)]
+struct PayerAddress {
+    zip: Option<String>,
+    number: Option<String>,
+    phone: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Order {
     order_number: String,
@@ -22,6 +40,9 @@ struct Order {
     customer_document: Option<String>,
     payment_method: Option<String>,
     today: String,
+    card: Option<Card>,
+    remote_ip: Option<String>,
+    payer_address: Option<PayerAddress>,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +67,52 @@ fn base_url(config: &Config) -> &'static str {
         Some("production") => PRODUCTION,
         _ => SANDBOX,
     }
+}
+
+fn digits(text: &str) -> String {
+    text.chars().filter(char::is_ascii_digit).collect()
+}
+
+/// The body of a charge paid with the card typed in the store: the card, who holds it and where
+/// they live (Asaas asks for both), and the customer's own IP address, never the server's.
+fn card_charge(order: &Order, customer: &str, due: &str) -> Result<Value, String> {
+    let card = order.card.as_ref().ok_or_else(|| "The card was not sent.".to_string())?;
+    let address = order.payer_address.as_ref();
+    let zip = address.and_then(|a| a.zip.as_deref()).map(digits).unwrap_or_default();
+    let number = address.and_then(|a| a.number.as_deref()).map(str::trim).unwrap_or_default();
+    if zip.len() != 8 || number.is_empty() {
+        return Err("Asaas needs the zip code and the street number of the payer's address to charge a card.".to_string());
+    }
+    let ip = order.remote_ip.as_deref().map(str::trim).filter(|ip| !ip.is_empty());
+    let Some(ip) = ip else {
+        return Err("Asaas needs the customer's IP address to charge a card.".to_string());
+    };
+    let phone = address.and_then(|a| a.phone.as_deref()).map(digits).unwrap_or_default();
+    Ok(json!({
+        "customer": customer,
+        "billingType": "CREDIT_CARD",
+        "value": reais(order.total_cents),
+        "dueDate": due,
+        "description": format!("Pedido {}", order.order_number),
+        "externalReference": order.order_number,
+        "remoteIp": ip,
+        "creditCard": {
+            "holderName": card.holder_name,
+            "number": card.number,
+            "expiryMonth": card.expiry_month,
+            "expiryYear": card.expiry_year,
+            "ccv": card.cvv,
+        },
+        "creditCardHolderInfo": {
+            "name": card.holder_name,
+            "email": order.customer_email,
+            "cpfCnpj": order.customer_document,
+            "postalCode": zip,
+            "addressNumber": number,
+            "phone": phone,
+            "mobilePhone": phone,
+        },
+    }))
 }
 
 fn billing_type(method: &str) -> Option<&'static str> {
@@ -211,19 +278,21 @@ fn create(input: &CreateInput) -> Result<Intent, String> {
         .ok_or_else(|| "The store did not send a valid date.".to_string())?;
 
     let customer = customer_id(config, order)?;
-    let payment = call(
-        config,
-        "POST",
-        "/payments",
-        Some(json!({
+    let with_card = method == "credit_card" && order.card.is_some();
+    let body = if with_card {
+        // A card charged right away is due today.
+        card_charge(order, &customer, &order.today)?
+    } else {
+        json!({
             "customer": customer,
             "billingType": billing,
             "value": reais(order.total_cents),
             "dueDate": due,
             "description": format!("Pedido {}", order.order_number),
             "externalReference": order.order_number,
-        })),
-    )?;
+        })
+    };
+    let payment = call(config, "POST", "/payments", Some(body))?;
     let id = payment["id"].as_str().ok_or_else(|| "Asaas did not return the charge.".to_string())?;
 
     let mut payload = json!({
@@ -254,6 +323,12 @@ fn create(input: &CreateInput) -> Result<Intent, String> {
                 Ok(line) => payload["digitable_line"] = line["identificationField"].clone(),
                 Err(message) => payload["notice"] = serde_json::Value::String(message),
             }
+        }
+        "credit_card" if with_card => {
+            // Only what the customer can see on their own receipt; the token and the number stay out.
+            payload["card_brand"] = payment["creditCard"]["creditCardBrand"].clone();
+            payload["card_last_digits"] = payment["creditCard"]["creditCardNumber"].clone();
+            payload["payment_url"] = Value::Null;
         }
         _ => {}
     }
@@ -408,3 +483,44 @@ mod tests {
         assert!(!explain(500, b"12345678909", "production").contains("12345678909"));
     }
 }
+
+#[test]
+fn a_card_charge_carries_the_card_the_holder_and_the_customers_ip() {
+    let order = Order {
+        order_number: "OX-1".into(),
+        total_cents: 14990,
+        currency: "BRL".into(),
+        customer_email: Some("ana@example.com".into()),
+        customer_name: Some("Ana Souza".into()),
+        customer_document: Some("52998224725".into()),
+        payment_method: Some("credit_card".into()),
+        today: "2026-12-09".into(),
+        card: Some(Card {
+            holder_name: "ANA SOUZA".into(),
+            number: "4111111111111111".into(),
+            expiry_month: "07".into(),
+            expiry_year: "2029".into(),
+            cvv: "123".into(),
+        }),
+        remote_ip: Some("203.0.113.9".into()),
+        payer_address: Some(PayerAddress {
+            zip: Some("01310-100".into()),
+            number: Some("1000".into()),
+            phone: Some("(11) 91234-5678".into()),
+        }),
+    };
+    let body = card_charge(&order, "cus_1", "2026-12-09").unwrap();
+    assert_eq!(body["billingType"], "CREDIT_CARD");
+    assert_eq!(body["remoteIp"], "203.0.113.9");
+    assert_eq!(body["creditCard"]["ccv"], "123");
+    assert_eq!(body["creditCardHolderInfo"]["postalCode"], "01310100");
+    assert_eq!(body["creditCardHolderInfo"]["phone"], "11912345678");
+
+    // Without the address Asaas would refuse the charge: say so before calling it.
+    let mut missing = order;
+    missing.payer_address = Some(PayerAddress::default());
+    assert!(card_charge(&missing, "cus_1", "2026-12-09").is_err());
+    missing.payer_address = None;
+    assert!(card_charge(&missing, "cus_1", "2026-12-09").is_err());
+}
+

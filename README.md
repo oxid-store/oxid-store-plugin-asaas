@@ -1,6 +1,6 @@
 # Plugin Asaas para o OxidStore
 
-Cobra os pedidos da loja pelo [Asaas](https://www.asaas.com): **Pix** (QR code e copia e cola), **boleto** e **cartão de crédito**. No cartão, o cliente paga na página do Asaas, então o número do cartão nunca passa pela sua loja.
+Cobra os pedidos da loja pelo [Asaas](https://www.asaas.com): **Pix** (QR code e copia e cola), **boleto** e **cartão de crédito**. No cartão, por padrão o cliente paga na página do Asaas, então o número do cartão nunca passa pela sua loja. Se você preferir, pode ligar o formulário de cartão no seu checkout (veja abaixo).
 
 Tipo `payment`. Pede o nome e o CPF ou CNPJ de quem paga no checkout. Reembolso pela tela do pedido (Pix e cartão). Boleto ainda não: o Asaas o estorna por outra rota, que pede dados da conta do pagador.
 
@@ -17,9 +17,18 @@ Tipo `payment`. Pede o nome e o CPF ou CNPJ de quem paga no checkout. Reembolso 
 | :--- | :--- |
 | Pix | QR code e copia e cola, válidos até o fim do dia seguinte |
 | Boleto | Link do boleto e linha digitável, vencimento em 3 dias |
-| Cartão | Botão que abre a página de pagamento do Asaas |
+| Cartão | Botão que abre a página de pagamento do Asaas (padrão), ou o formulário de cartão no checkout da loja |
 
 Toda cobrança também traz `payment_url`, a página do Asaas, que serve para qualquer forma.
+
+## Cartão no checkout da loja
+
+Nas configurações do plugin, **Card payment** tem duas opções:
+
+- `hosted` (padrão): o cliente paga na página do Asaas. O cartão nunca passa pela sua loja.
+- `own_form`: o cliente digita o cartão no checkout da sua loja, sem sair do site. O cartão passa uma vez pelo servidor da loja até o Asaas, e o OxidStore e o plugin não o guardam, não o registram em log e não o repetem em erros. Use HTTPS e confira com o Asaas o que ele exige de quem recebe o cartão desse jeito.
+
+Se o cartão for recusado, o pedido continua aguardando pagamento com o motivo, e o cliente tenta outro cartão na página do pedido. O plugin ainda não guarda o token do cartão (cartão salvo e cobrança recorrente vêm depois).
 
 ## O que o webhook faz
 
@@ -41,7 +50,7 @@ Toda cobrança também traz `payment_url`, a página do Asaas, que serve para qu
 ./build.sh          # gera dist/asaas.oxid usando só o Docker
 ```
 
-Os testes (`cargo test`) cobrem as datas, o valor em reais, o mapa de eventos, a comparação do token e as mensagens de erro. A chamada real ao Asaas precisa de uma chave de sandbox.
+Os testes (`cargo test`) cobrem a cobrança com cartão, as datas, o valor em reais, o mapa de eventos, a comparação do token e as mensagens de erro. A chamada real ao Asaas precisa de uma chave de sandbox.
 
 ## Versões
 
