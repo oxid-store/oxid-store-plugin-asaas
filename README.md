@@ -28,7 +28,9 @@ Nas configurações do plugin, **Card payment** tem duas opções:
 - `hosted` (padrão): o cliente paga na página do Asaas. O cartão nunca passa pela sua loja.
 - `own_form`: o cliente digita o cartão no checkout da sua loja, sem sair do site. O cartão passa uma vez pelo servidor da loja até o Asaas, e o OxidStore e o plugin não o guardam, não o registram em log e não o repetem em erros. Use HTTPS e confira com o Asaas o que ele exige de quem recebe o cartão desse jeito.
 
-Se o cartão for recusado, o pedido continua aguardando pagamento com o motivo, e o cliente tenta outro cartão na página do pedido. O plugin ainda não guarda o token do cartão (cartão salvo e cobrança recorrente vêm depois).
+Se o cartão for recusado, o pedido continua aguardando pagamento com o motivo, e o cliente tenta outro cartão na página do pedido. 
+
+**Assinaturas.** Quando o cliente aceita, o Asaas devolve um token do cartão, a loja o guarda criptografado e cobra cada renovação com ele. Em produção a tokenização precisa ser liberada pelo atendimento do Asaas; sem a liberação, o cliente paga cada renovação pela página do pedido.
 
 ## O que o webhook faz
 

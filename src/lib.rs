@@ -43,6 +43,12 @@ struct Order {
     card: Option<Card>,
     remote_ip: Option<String>,
     payer_address: Option<PayerAddress>,
+    /// The customer agreed to be charged again: give the store the card's token.
+    #[serde(default)]
+    save_card: bool,
+    /// A renewal: the token Asaas gave before.
+    #[serde(default)]
+    card_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +63,9 @@ struct Intent {
     external_id: String,
     status: String,
     payload: Value,
+    /// For the store to keep encrypted; never part of `payload`, which the customer sees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card_token: Option<String>,
 }
 
 // ---------- pure helpers ----------
@@ -112,6 +121,25 @@ fn card_charge(order: &Order, customer: &str, due: &str) -> Result<Value, String
             "phone": phone,
             "mobilePhone": phone,
         },
+    }))
+}
+
+/// A renewal charged to the saved card. The token replaces the card and its holder; Asaas still
+/// asks for the customer's IP address, the one they agreed from.
+fn token_charge(order: &Order, customer: &str, token: &str) -> Result<Value, String> {
+    let ip = order.remote_ip.as_deref().map(str::trim).filter(|ip| !ip.is_empty());
+    let Some(ip) = ip else {
+        return Err("Asaas needs the customer's IP address to charge a card.".to_string());
+    };
+    Ok(json!({
+        "customer": customer,
+        "billingType": "CREDIT_CARD",
+        "value": reais(order.total_cents),
+        "dueDate": order.today,
+        "description": format!("Pedido {}", order.order_number),
+        "externalReference": order.order_number,
+        "creditCardToken": token,
+        "remoteIp": ip,
     }))
 }
 
@@ -278,8 +306,11 @@ fn create(input: &CreateInput) -> Result<Intent, String> {
         .ok_or_else(|| "The store did not send a valid date.".to_string())?;
 
     let customer = customer_id(config, order)?;
-    let with_card = method == "credit_card" && order.card.is_some();
-    let body = if with_card {
+    let token = order.card_token.as_deref().filter(|_| method == "credit_card");
+    let with_card = method == "credit_card" && (order.card.is_some() || token.is_some());
+    let body = if let Some(token) = token {
+        token_charge(order, &customer, token)?
+    } else if with_card {
         // A card charged right away is due today.
         card_charge(order, &customer, &order.today)?
     } else {
@@ -332,7 +363,12 @@ fn create(input: &CreateInput) -> Result<Intent, String> {
         }
         _ => {}
     }
-    Ok(Intent { external_id: id.to_string(), status: "pending_payment".to_string(), payload })
+    // Only returned when tokenization is enabled on the Asaas account.
+    let card_token = payment["creditCard"]["creditCardToken"]
+        .as_str()
+        .filter(|_| order.save_card && with_card)
+        .map(String::from);
+    Ok(Intent { external_id: id.to_string(), status: "pending_payment".to_string(), payload, card_token })
 }
 
 #[plugin_fn]
@@ -508,7 +544,13 @@ fn a_card_charge_carries_the_card_the_holder_and_the_customers_ip() {
             number: Some("1000".into()),
             phone: Some("(11) 91234-5678".into()),
         }),
+        save_card: false,
+        card_token: None,
     };
+    let renewal = token_charge(&order, "cus_1", "tok_1").unwrap();
+    assert_eq!(renewal["creditCardToken"], "tok_1");
+    assert_eq!(renewal["remoteIp"], "203.0.113.9");
+    assert!(renewal.get("creditCard").is_none());
     let body = card_charge(&order, "cus_1", "2026-12-09").unwrap();
     assert_eq!(body["billingType"], "CREDIT_CARD");
     assert_eq!(body["remoteIp"], "203.0.113.9");

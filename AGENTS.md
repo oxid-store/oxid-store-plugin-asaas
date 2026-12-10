@@ -9,7 +9,8 @@ Type `payment`. Charges the store's orders through Asaas.
   Asaas payment page, so no card number ever passes through the store. When the `card_checkout`
   setting is `own_form` the core sends the card typed in the checkout (`order.card`) with
   `remote_ip` and `payer_address`; the charge carries `creditCard` and `creditCardHolderInfo`. The
-  card is never stored, logged or put in an error message, and the token is not kept yet. Every charge also carries
+  card is never stored, logged or put in an error message, and the token is returned only when the store asks (`save_card`, for a subscription). With
+  `card_token` the renewal is charged with `creditCardToken` and the saved IP address. Every charge also carries
   `payment_url`, the Asaas page, which works for all methods.
 - `handle_webhook`: checks the `asaas-access-token` header against the webhook token in the settings
   (a request without it is refused), then maps `PAYMENT_RECEIVED` and `PAYMENT_CONFIRMED` to paid and
