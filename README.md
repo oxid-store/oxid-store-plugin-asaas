@@ -32,12 +32,23 @@ Se o cartão for recusado, o pedido continua aguardando pagamento com o motivo, 
 
 **Assinaturas.** Quando o cliente aceita, o Asaas devolve um token do cartão, a loja o guarda criptografado e cobra cada renovação com ele. Em produção a tokenização precisa ser liberada pelo atendimento do Asaas; sem a liberação, o cliente paga cada renovação pela página do pedido.
 
+## Parcelamento no cartão
+
+O dono define as faixas e os juros no Admin do OxidStore (Configurações, Parcelamento no cartão); o servidor da loja confere o número de parcelas e calcula os valores. O plugin só recebe o total a cobrar, que já inclui os juros, e o número de parcelas.
+
+- À vista (1x): a cobrança leva só `value`.
+- Parcelado: a cobrança leva `installmentCount` e `totalValue` (nunca `installmentValue` junto). O Asaas divide e põe a diferença de arredondamento na última parcela. O Asaas aceita até 21 parcelas em Visa e Mastercard e até 12 nas outras bandeiras.
+- O pedido é acompanhado pelo id do parcelamento (`installment`): a primeira parcela confirmada marca o pedido como pago, e os avisos das outras parcelas não mudam nada. Uma parcela vencida ou apagada nunca cancela o pedido (a loja libera sozinha o pedido que não foi pago).
+- Estorno de pedido parcelado: usa `POST /installments/{id}/refund`, com valor total ou parcial, e exige uma loja que envie `installments` no pedido de estorno.
+- Cobranças de renovação (assinaturas) continuam à vista.
+
 ## O que o webhook faz
 
 - `PAYMENT_RECEIVED` e `PAYMENT_CONFIRMED`: pedido pago.
 - `PAYMENT_OVERDUE` e `PAYMENT_DELETED`: pedido cancelado e estoque liberado.
 - `PAYMENT_REFUNDED`: o estorno vira um reembolso concluído no pedido (o pedido continua como está, e o reembolso aparece na tela do pedido).
 - `PAYMENT_CHARGEBACK_REQUESTED`: o chargeback vira um reembolso **pendente**. Quando a disputa acabar, feche-o no Admin: concluído se o dinheiro foi perdido, falho se você ganhou.
+- Em pedido parcelado, os avisos de qualquer parcela são ligados ao parcelamento, e `PAYMENT_OVERDUE` e `PAYMENT_DELETED` são ignorados.
 - Outros eventos são ignorados. Um aviso sem o token certo é recusado.
 
 ## Segurança
@@ -52,7 +63,7 @@ Se o cartão for recusado, o pedido continua aguardando pagamento com o motivo, 
 ./build.sh          # gera dist/asaas.oxid usando só o Docker
 ```
 
-Os testes (`cargo test`) cobrem a cobrança com cartão, as datas, o valor em reais, o mapa de eventos, a comparação do token e as mensagens de erro. A chamada real ao Asaas precisa de uma chave de sandbox.
+Os testes (`cargo test`) cobrem a cobrança com cartão, o parcelamento, as datas, o valor em reais, o mapa de eventos, a comparação do token e as mensagens de erro. A chamada real ao Asaas precisa de uma chave de sandbox.
 
 ## Versões
 
