@@ -1,7 +1,7 @@
 {
   "slug": "asaas",
   "name": "Asaas",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "author": "OxidStore",
   "type": "payment",
   "category": "payments",
@@ -14,6 +14,7 @@
   "payment_methods": ["pix", "boleto", "credit_card"],
   "requires_document": true,
   "card_form": { "when": { "setting": "card_checkout", "equals": "own_form" } },
+  "supports_installments": true,
   "config_schema": [
     {
       "key": "environment",
