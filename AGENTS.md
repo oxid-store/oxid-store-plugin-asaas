@@ -12,6 +12,12 @@ Type `payment`. Charges the store's orders through Asaas.
   card is never stored, logged or put in an error message, and the token is returned only when the store asks (`save_card`, for a subscription). With
   `card_token` the renewal is charged with `creditCardToken` and the saved IP address. Every charge also carries
   `payment_url`, the Asaas page, which works for all methods.
+- Card installments: when `order.installments > 1` and the method is `credit_card`, the charge carries
+  `installmentCount` and `totalValue` (the core's `total_cents`, fee included), never `installmentValue`;
+  in full it carries only `value`. The intent's `external_id` is the Asaas installment plan id
+  (`installment`), so the webhooks of every installment find the order. A plan's `PAYMENT_OVERDUE` and
+  `PAYMENT_DELETED` are ignored; later confirmed installments are idempotent in the core. Refunds of a
+  plan use `POST /installments/{id}/refund` when the refund input has `installments > 1`.
 - `handle_webhook`: checks the `asaas-access-token` header against the webhook token in the settings
   (a request without it is refused), then maps `PAYMENT_RECEIVED` and `PAYMENT_CONFIRMED` to paid and
   `PAYMENT_OVERDUE` and `PAYMENT_DELETED` to canceled, `PAYMENT_REFUNDED` to refunded and

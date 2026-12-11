@@ -33,7 +33,11 @@ struct PayerAddress {
 #[derive(Deserialize)]
 struct Order {
     order_number: String,
+    /// What to charge, installment fee included (the store worked the fee out).
     total_cents: i64,
+    /// Card installments chosen; missing from older stores, which means in full.
+    #[serde(default)]
+    installments: Option<u8>,
     currency: String,
     customer_email: Option<String>,
     customer_name: Option<String>,
@@ -78,6 +82,31 @@ fn base_url(config: &Config) -> &'static str {
     }
 }
 
+/// Asaas takes 21 installments on Visa and Mastercard at most; the store never sends more.
+const MAX_INSTALLMENTS: u8 = 21;
+
+/// How many installments this charge has: more than one only for a card.
+fn installment_count(order: &Order) -> u8 {
+    if order.payment_method.as_deref() == Some("credit_card") {
+        order.installments.unwrap_or(1).max(1)
+    } else {
+        1
+    }
+}
+
+/// Puts the amount in the body of a charge. In full: only `value`. In installments: `installmentCount`
+/// and `totalValue`, never `installmentValue` as well (Asaas takes one of the two), and Asaas puts the
+/// rounding difference in the last installment.
+fn set_amount(body: &mut Value, order: &Order) {
+    let count = installment_count(order);
+    if count > 1 {
+        body["installmentCount"] = json!(count);
+        body["totalValue"] = reais(order.total_cents);
+    } else {
+        body["value"] = reais(order.total_cents);
+    }
+}
+
 fn digits(text: &str) -> String {
     text.chars().filter(char::is_ascii_digit).collect()
 }
@@ -97,10 +126,9 @@ fn card_charge(order: &Order, customer: &str, due: &str) -> Result<Value, String
         return Err("Asaas needs the customer's IP address to charge a card.".to_string());
     };
     let phone = address.and_then(|a| a.phone.as_deref()).map(digits).unwrap_or_default();
-    Ok(json!({
+    let mut body = json!({
         "customer": customer,
         "billingType": "CREDIT_CARD",
-        "value": reais(order.total_cents),
         "dueDate": due,
         "description": format!("Pedido {}", order.order_number),
         "externalReference": order.order_number,
@@ -121,7 +149,9 @@ fn card_charge(order: &Order, customer: &str, due: &str) -> Result<Value, String
             "phone": phone,
             "mobilePhone": phone,
         },
-    }))
+    });
+    set_amount(&mut body, order);
+    Ok(body)
 }
 
 /// A renewal charged to the saved card. The token replaces the card and its holder; Asaas still
@@ -131,16 +161,17 @@ fn token_charge(order: &Order, customer: &str, token: &str) -> Result<Value, Str
     let Some(ip) = ip else {
         return Err("Asaas needs the customer's IP address to charge a card.".to_string());
     };
-    Ok(json!({
+    let mut body = json!({
         "customer": customer,
         "billingType": "CREDIT_CARD",
-        "value": reais(order.total_cents),
         "dueDate": order.today,
         "description": format!("Pedido {}", order.order_number),
         "externalReference": order.order_number,
         "creditCardToken": token,
         "remoteIp": ip,
-    }))
+    });
+    set_amount(&mut body, order);
+    Ok(body)
 }
 
 fn billing_type(method: &str) -> Option<&'static str> {
@@ -231,6 +262,22 @@ fn same_token(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+/// What a notice means for the order, as the id the store knows it by and the action.
+///
+/// An installment plan is followed by the id of the plan (`payment.installment`), the same for each
+/// of its charges, so the first confirmed installment pays the order and the later ones find it
+/// paid and change nothing. A single charge is followed by its own id. A late or deleted installment
+/// never cancels the order: the store releases an unpaid order by itself, and a paid one stays paid.
+fn webhook_result(body: &Value) -> (String, &'static str) {
+    let event = body["event"].as_str().unwrap_or_default();
+    let payment = &body["payment"];
+    let plan = payment["installment"].as_str().filter(|plan| !plan.is_empty());
+    let id = plan.or_else(|| payment["id"].as_str()).unwrap_or_default();
+    let action = if id.is_empty() { "ignore" } else { webhook_action(event) };
+    let action = if plan.is_some() && action == "mark_canceled" { "ignore" } else { action };
+    (id.to_string(), action)
+}
+
 fn webhook_action(event: &str) -> &'static str {
     match event {
         "PAYMENT_RECEIVED" | "PAYMENT_CONFIRMED" => "mark_paid",
@@ -296,6 +343,10 @@ fn create(input: &CreateInput) -> Result<Intent, String> {
     let Some(billing) = billing_type(method) else {
         return Err(format!("Asaas does not offer the payment method '{method}'."));
     };
+    let count = installment_count(order);
+    if count > MAX_INSTALLMENTS {
+        return Err(format!("Asaas takes at most {MAX_INSTALLMENTS} installments."));
+    }
     if order.customer_document.as_deref().is_none_or(str::is_empty)
         || order.customer_name.as_deref().is_none_or(|n| n.trim().is_empty())
     {
@@ -314,27 +365,36 @@ fn create(input: &CreateInput) -> Result<Intent, String> {
         // A card charged right away is due today.
         card_charge(order, &customer, &order.today)?
     } else {
-        json!({
+        let mut body = json!({
             "customer": customer,
             "billingType": billing,
-            "value": reais(order.total_cents),
             "dueDate": due,
             "description": format!("Pedido {}", order.order_number),
             "externalReference": order.order_number,
-        })
+        });
+        set_amount(&mut body, order);
+        body
     };
     let payment = call(config, "POST", "/payments", Some(body))?;
     let id = payment["id"].as_str().ok_or_else(|| "Asaas did not return the charge.".to_string())?;
 
+    // An installment plan is one order with several charges. The first one comes back with the id of
+    // the plan; the store follows the plan, so every installment's notice finds the order.
+    let plan = payment["installment"].as_str().filter(|plan| !plan.is_empty() && count > 1);
+    let external_id = plan.unwrap_or(id);
     let mut payload = json!({
         "method": method,
         "provider": "asaas",
-        "external_id": id,
+        "external_id": external_id,
         "amount_cents": order.total_cents,
         "due_date": due,
         // The Asaas page works for every method, so it is the way out when something below fails.
         "payment_url": payment["invoiceUrl"],
     });
+    if count > 1 {
+        payload["installments"] = json!(count);
+        payload["first_payment_id"] = json!(id);
+    }
     match method {
         "pix" => {
             match call(config, "GET", &format!("/payments/{id}/pixQrCode"), None) {
@@ -368,7 +428,7 @@ fn create(input: &CreateInput) -> Result<Intent, String> {
         .as_str()
         .filter(|_| order.save_card && with_card)
         .map(String::from);
-    Ok(Intent { external_id: id.to_string(), status: "pending_payment".to_string(), payload, card_token })
+    Ok(Intent { external_id: external_id.to_string(), status: "pending_payment".to_string(), payload, card_token })
 }
 
 #[plugin_fn]
@@ -403,10 +463,8 @@ pub fn handle_webhook(Json(input): Json<WebhookInput>) -> FnResult<Json<WebhookO
     }
     let body: Value = serde_json::from_str(&input.body)
         .map_err(|_| WithReturnCode::new(Error::msg("The webhook body is not JSON."), 1))?;
-    let event = body["event"].as_str().unwrap_or_default();
-    let id = body["payment"]["id"].as_str().unwrap_or_default();
-    let action = if id.is_empty() { "ignore" } else { webhook_action(event) };
-    Ok(Json(WebhookOutput { external_id: id.to_string(), action }))
+    let (external_id, action) = webhook_result(&body);
+    Ok(Json(WebhookOutput { external_id, action }))
 }
 
 #[derive(Deserialize)]
@@ -415,6 +473,9 @@ struct RefundInput {
     payment_external_id: String,
     order_number: String,
     amount_cents: i64,
+    /// More than one: the order was paid in card installments and `payment_external_id` is the plan.
+    #[serde(default)]
+    installments: Option<u8>,
     #[serde(default)]
     config: Config,
 }
@@ -426,18 +487,27 @@ struct RefundOutput {
     error: Option<String>,
 }
 
+/// An installment plan is refunded through the plan (`/installments/{id}/refund`, which takes a
+/// partial `value`); a single charge through the charge.
+fn refund_request(input: &RefundInput) -> (String, Value) {
+    let plan = input.installments.unwrap_or(1) > 1;
+    let path = if plan {
+        format!("/installments/{}/refund", input.payment_external_id)
+    } else {
+        format!("/payments/{}/refund", input.payment_external_id)
+    };
+    let body = json!({
+        "value": reais(input.amount_cents),
+        "description": format!("Estorno do pedido {}", input.order_number),
+    });
+    (path, body)
+}
+
 #[plugin_fn]
 pub fn refund_payment(Json(input): Json<RefundInput>) -> FnResult<Json<RefundOutput>> {
     let _ = &input.refund_id;
-    let result = call(
-        &input.config,
-        "POST",
-        &format!("/payments/{}/refund", input.payment_external_id),
-        Some(json!({
-            "value": reais(input.amount_cents),
-            "description": format!("Estorno do pedido {}", input.order_number),
-        })),
-    );
+    let (path, body) = refund_request(&input);
+    let result = call(&input.config, "POST", &path, Some(body));
     Ok(Json(match result {
         Ok(payment) => {
             let status = payment["status"].as_str().unwrap_or_default();
@@ -525,6 +595,7 @@ fn a_card_charge_carries_the_card_the_holder_and_the_customers_ip() {
     let order = Order {
         order_number: "OX-1".into(),
         total_cents: 14990,
+        installments: None,
         currency: "BRL".into(),
         customer_email: Some("ana@example.com".into()),
         customer_name: Some("Ana Souza".into()),
@@ -566,3 +637,114 @@ fn a_card_charge_carries_the_card_the_holder_and_the_customers_ip() {
     assert!(card_charge(&missing, "cus_1", "2026-12-09").is_err());
 }
 
+
+#[cfg(test)]
+mod installment_tests {
+    use super::*;
+
+    fn order(method: &str, installments: Option<u8>) -> Order {
+        Order {
+            order_number: "OX-2".into(),
+            total_cents: 10001,
+            installments,
+            currency: "BRL".into(),
+            customer_email: None,
+            customer_name: Some("Ana".into()),
+            customer_document: Some("52998224725".into()),
+            payment_method: Some(method.into()),
+            today: "2026-12-09".into(),
+            card: Some(Card {
+                holder_name: "ANA".into(),
+                number: "4111111111111111".into(),
+                expiry_month: "07".into(),
+                expiry_year: "2029".into(),
+                cvv: "123".into(),
+            }),
+            remote_ip: Some("203.0.113.9".into()),
+            payer_address: Some(PayerAddress {
+                zip: Some("01310100".into()),
+                number: Some("10".into()),
+                phone: None,
+            }),
+            save_card: false,
+            card_token: None,
+        }
+    }
+
+    #[test]
+    fn one_payment_sends_only_value() {
+        for n in [None, Some(1), Some(0)] {
+            let body = card_charge(&order("credit_card", n), "cus_1", "2026-12-09").unwrap();
+            assert_eq!(body["value"].as_f64(), Some(100.01));
+            assert!(body.get("installmentCount").is_none());
+            assert!(body.get("totalValue").is_none());
+            assert!(body.get("installmentValue").is_none());
+        }
+    }
+
+    #[test]
+    fn installments_send_the_count_and_the_total_never_both_values() {
+        let body = card_charge(&order("credit_card", Some(6)), "cus_1", "2026-12-09").unwrap();
+        assert_eq!(body["installmentCount"], 6);
+        assert_eq!(body["totalValue"].as_f64(), Some(100.01));
+        assert!(body.get("value").is_none());
+        assert!(body.get("installmentValue").is_none());
+        // the card is still in the body, only for Asaas
+        assert_eq!(body["creditCard"]["ccv"], "123");
+    }
+
+    #[test]
+    fn installments_only_count_for_a_card() {
+        assert_eq!(installment_count(&order("pix", Some(6))), 1);
+        assert_eq!(installment_count(&order("boleto", Some(3))), 1);
+        assert_eq!(installment_count(&order("credit_card", Some(3))), 3);
+        let mut body = json!({});
+        set_amount(&mut body, &order("pix", Some(6)));
+        assert!(body.get("installmentCount").is_none());
+        assert!(body.get("value").is_some());
+    }
+
+    #[test]
+    fn every_installment_of_a_plan_maps_to_the_plan() {
+        let first = json!({"event": "PAYMENT_CONFIRMED", "payment": {"id": "pay_1", "installment": "ins_9"}});
+        let later = json!({"event": "PAYMENT_RECEIVED", "payment": {"id": "pay_2", "installment": "ins_9"}});
+        assert_eq!(webhook_result(&first), ("ins_9".to_string(), "mark_paid"));
+        assert_eq!(webhook_result(&later), ("ins_9".to_string(), "mark_paid"));
+    }
+
+    #[test]
+    fn a_single_charge_maps_to_its_own_id_and_null_installment_is_none() {
+        let single = json!({"event": "PAYMENT_CONFIRMED", "payment": {"id": "pay_1", "installment": null}});
+        assert_eq!(webhook_result(&single), ("pay_1".to_string(), "mark_paid"));
+        let overdue = json!({"event": "PAYMENT_OVERDUE", "payment": {"id": "pay_1"}});
+        assert_eq!(webhook_result(&overdue), ("pay_1".to_string(), "mark_canceled"));
+        let nothing = json!({"event": "PAYMENT_CONFIRMED", "payment": {}});
+        assert_eq!(webhook_result(&nothing).1, "ignore");
+    }
+
+    #[test]
+    fn a_late_installment_never_cancels_the_order() {
+        for event in ["PAYMENT_OVERDUE", "PAYMENT_DELETED"] {
+            let body = json!({"event": event, "payment": {"id": "pay_2", "installment": "ins_9"}});
+            assert_eq!(webhook_result(&body), ("ins_9".to_string(), "ignore"));
+        }
+        let refunded = json!({"event": "PAYMENT_REFUNDED", "payment": {"id": "pay_2", "installment": "ins_9"}});
+        assert_eq!(webhook_result(&refunded).1, "refunded");
+    }
+
+    #[test]
+    fn a_plan_is_refunded_through_the_plan() {
+        let input = |installments| RefundInput {
+            refund_id: "r".into(),
+            payment_external_id: "ins_9".into(),
+            order_number: "OX-2".into(),
+            amount_cents: 5000,
+            installments,
+            config: Config::default(),
+        };
+        assert_eq!(refund_request(&input(Some(6))).0, "/installments/ins_9/refund");
+        assert_eq!(refund_request(&input(None)).0, "/payments/ins_9/refund");
+        assert_eq!(refund_request(&input(Some(1))).0, "/payments/ins_9/refund");
+        assert_eq!(refund_request(&input(Some(6))).1["value"].as_f64(), Some(50.0));
+    }
+}
