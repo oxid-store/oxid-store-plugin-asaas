@@ -12,6 +12,9 @@ Type `payment`. Charges the store's orders through Asaas.
   card is never stored, logged or put in an error message, and the token is returned only when the store asks (`save_card`, for a subscription). With
   `card_token` the renewal is charged with `creditCardToken` and the saved IP address. Every charge also carries
   `payment_url`, the Asaas page, which works for all methods.
+- `manifest.json` declares `"supports_installments": true`: the core offers installments only through a payment
+  plugin that declares it, so keep it only while the card charge really splits by `order.installments`. It needs
+  a core that knows the flag; older cores ignore it and never send installments (the charge stays in full).
 - Card installments: when `order.installments > 1` and the method is `credit_card`, the charge carries
   `installmentCount` and `totalValue` (the core's `total_cents`, fee included), never `installmentValue`;
   in full it carries only `value`. The intent's `external_id` is the Asaas installment plan id

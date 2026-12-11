@@ -36,6 +36,8 @@ Se o cartão for recusado, o pedido continua aguardando pagamento com o motivo, 
 
 O dono define as faixas e os juros no Admin do OxidStore (Configurações, Parcelamento no cartão); o servidor da loja confere o número de parcelas e calcula os valores. O plugin só recebe o total a cobrar, que já inclui os juros, e o número de parcelas.
 
+O manifest declara `"supports_installments": true`. A loja só oferece parcelamento quando o plugin de pagamento ativo declara isso, então é preciso um núcleo do OxidStore que conheça o campo. Núcleos mais antigos ignoram o campo e nunca enviam parcelas: o cartão continua cobrado à vista.
+
 - À vista (1x): a cobrança leva só `value`.
 - Parcelado: a cobrança leva `installmentCount` e `totalValue` (nunca `installmentValue` junto). O Asaas divide e põe a diferença de arredondamento na última parcela. O Asaas aceita até 21 parcelas em Visa e Mastercard e até 12 nas outras bandeiras.
 - O pedido é acompanhado pelo id do parcelamento (`installment`): a primeira parcela confirmada marca o pedido como pago, e os avisos das outras parcelas não mudam nada. Uma parcela vencida ou apagada nunca cancela o pedido (a loja libera sozinha o pedido que não foi pago).
